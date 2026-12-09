@@ -3,11 +3,19 @@ var shield;
 function install() {}
 function uninstall() {}
 function startup(data) {
-  const scope = {};
-  Services.scriptloader.loadSubScriptWithOptions(data.rootURI+'core.js', {target:scope,ignoreCache:true});
-  Services.scriptloader.loadSubScriptWithOptions(data.rootURI+'runtime.js', {target:scope,ignoreCache:true});
-  const timers = ChromeUtils.importESModule('resource://gre/modules/Timer.sys.mjs');
-  shield = new scope.PageShieldRuntime({Zotero, Services, timers, Components, core:scope.PageShieldCore, id:data.id});
-  shield.start();
+  try {
+    const scope = {};
+    Services.scriptloader.loadSubScript(data.rootURI+'core.js', scope);
+    Services.scriptloader.loadSubScript(data.rootURI+'runtime.js', scope);
+    const timers = ChromeUtils.importESModule('resource://gre/modules/Timer.sys.mjs');
+    shield = new scope.PageShieldRuntime({Zotero, Services, timers, ChromeUtils, Components:typeof Components === 'undefined' ? undefined : Components, core:scope.PageShieldCore, id:data.id});
+    shield.start();
+    Zotero.debug('[Page Shield] startup OK: '+data.version);
+  } catch (error) {
+    try { shield?.stop(); } catch (_) {}
+    shield = null;
+    try { Zotero.logError(error); Zotero.debug('[Page Shield] startup failed: '+error); } catch (_) {}
+    throw error;
+  }
 }
 function shutdown() { if (shield) shield.stop(); shield = null; }

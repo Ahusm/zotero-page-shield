@@ -1,7 +1,7 @@
 /* Page Shield — Zotero desktop reader integration, no PDF file writes. */
 var PageShieldRuntime = class {
-  constructor({Zotero, Services, timers, Components, core, id}) {
-    Object.assign(this,{Zotero, Services, timers, Components, core, id});
+  constructor({Zotero, Services, timers, Components, ChromeUtils, core, id}) {
+    Object.assign(this,{Zotero, Services, timers, Components, ChromeUtils, core, id});
     this.pref='extensions.zotero.pageshield.documents';
     this.presetPref='extensions.zotero.pageshield.preset';
     this.styleID='bos-pageshield-style';
@@ -27,7 +27,7 @@ var PageShieldRuntime = class {
     for(const state of this.states.values()) this.dispose(state);
     this.states.clear();
   }
-  waive(obj) { try {return obj ? this.Components.utils.waiveXrays(obj) : obj;} catch(_) {return obj;} }
+  waive(obj) { try {if (!obj) return obj; if (typeof this.ChromeUtils?.waiveXrays === "function") return this.ChromeUtils.waiveXrays(obj); if (typeof this.Components?.utils?.waiveXrays === "function") return this.Components.utils.waiveXrays(obj); return obj.wrappedJSObject || obj;} catch(_) {return obj;} }
   readers() { return Array.from(this.Zotero.Reader._readers || []); }
   key(reader) {
     try {
