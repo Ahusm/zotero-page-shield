@@ -8,7 +8,7 @@ const context=vm.createContext({
  ChromeUtils:{importESModule(){return {setInterval(){return 1},clearInterval(){stopped=true}}},waiveXrays(x){return x}}
 });
 vm.runInContext(fs.readFileSync(path.join(root,'bootstrap.js'),'utf8'),context);
-context.startup({rootURI:root+'/',id:'page-shield@bos.local',version:'0.1.1'});
+context.startup({rootURI:root+'/',id:'page-shield@bos.local',version:'0.2.0'});
 assert.equal(events.length,2); assert.equal(errors.length,0); assert.ok(logs.some(x=>x.includes('startup OK')));
 context.shutdown();assert.ok(stopped);
 console.log('PASS: bootstrap startup/shutdown without Components global (mock).');

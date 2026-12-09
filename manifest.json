@@ -1,8 +1,8 @@
 {
   "manifest_version": 2,
   "name": "Page Shield · 页眉页脚隐藏",
-  "version": "0.1.1",
-  "description": "Hide user-selected PDF page margins without modifying the attachment or annotations.",
+  "version": "0.2.0",
+  "description": "自定义隐藏 PDF 页眉、页脚及左右边缘，收缩裁剪后空白区域，调节页间距并适应正文宽度；保留原始 PDF 和批注。",
   "author": "Page Shield",
   "icons": {
     "48": "icon.svg",

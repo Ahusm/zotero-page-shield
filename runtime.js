@@ -5,7 +5,7 @@ var PageShieldRuntime = class {
     this.pref='extensions.zotero.pageshield.documents';
     this.presetPref='extensions.zotero.pageshield.preset';
     this.styleID='bos-pageshield-style';
-    this.states=new Map(); this.running=false;
+    this.states=new Map(); this.layouts=new Map(); this.running=false;
     this.onToolbar=e=>this.safe(()=>this.toolbar(e));
     this.onMenu=e=>this.safe(()=>this.menu(e));
   }
@@ -79,18 +79,69 @@ var PageShieldRuntime = class {
     }catch(_){}
     return docs;
   }
-  removeStyle(doc) { this.safe(()=>doc.getElementById(this.styleID)?.remove()); }
-  apply(s) {
-    const docs=this.pdfDocs(s.reader), css=this.core.css(s.cfg);
-    for(const old of s.docs) if(!docs.has(old)) this.removeStyle(old);
+  viewer(doc) { try {return this.waive(this.waive(doc.defaultView)?.PDFViewerApplication)?.pdfViewer;}catch(_){return null;} }
+  removeStyle(doc) {
+    const entry=this.layouts.get(doc);this.layouts.delete(doc);
+    this.safe(()=>doc.getElementById(this.styleID)?.remove());
+    if(!entry)return;
+    for(const page of entry.pages) this.safe(()=>{for(const key of ['t','r','b','l'])page.style.removeProperty('--ps-'+key);});
+    this.safe(()=>{const viewer=this.viewer(doc);if(viewer&&entry.scale!=null&&Math.abs(viewer.currentScale-entry.scale)<.001)viewer.currentScaleValue='page-width';});
+  }
+  setStyle(doc,css) {
+    let el=doc.getElementById(this.styleID);
+    if(!css){el?.remove();return;}
+    if(!el){el=doc.createElement('style');el.id=this.styleID;(doc.head||doc.documentElement).appendChild(el);}
+    if(el.textContent!==css)el.textContent=css;
+  }
+  compact(doc,viewer,cfg,forceFit) {
+    let entry=this.layouts.get(doc);
+    if(!entry){entry={pages:new Set(),scale:null,width:null,signature:null};this.layouts.set(doc,entry);}
+    const container=doc.getElementById('viewerContainer');
+    const count=viewer.pagesCount;
+    // Only vertical single-page scrolling: avoid altering spread/page-mode layout.
+    if(!(count>0)||viewer.scrollMode!==0||viewer.spreadMode!==0||!container){this.removeStyle(doc);this.setStyle(doc,this.core.css(cfg));return;}
+    const current=viewer.getPageView(Math.max(0,viewer.currentPageNumber-1));
+    if(!current?.viewport||!(viewer.currentScale>0)){this.setStyle(doc,this.core.css(cfg));return;}
+    const available=container.clientWidth-16;
+    const value=String(viewer.currentScaleValue);
+    const nativeFit=value==='page-width';
+    const owned=entry.scale!=null&&Math.abs(viewer.currentScale-entry.scale)<.001&&Number.isFinite(Number(value));
+    if(!owned&&!nativeFit)entry.scale=null;
+    const signature=[cfg.left,cfg.right,cfg.skipFirst,current.viewport.width/viewer.currentScale,current.id===1&&cfg.skipFirst&&(cfg.left>0||cfg.right>0)].map(x=>typeof x==='number'?x.toFixed(3):x).join(':');
+    // Native fit-width is a request; numeric zoom chosen manually is respected.
+    if(cfg.fitWidth&&(forceFit||nativeFit||(owned&&(Math.abs(available-entry.width)>1||signature!==entry.signature)))&&available>32){
+      const target=this.core.fitScale(cfg,current.viewport.width,viewer.currentScale,available,current.id);
+      if(target!==null){entry.scale=target;entry.signature=signature;entry.width=available;viewer.currentScaleValue=String(target);}
+    }else if(!cfg.fitWidth&&owned){entry.scale=null;viewer.currentScaleValue='page-width';}
+    // raw PDF dimensions multiplied by PDF.js's own CSS scale stay valid while
+    // zooming; no canvas or annotation layer is resized independently.
+    let maxVisibleWidth=0;
+    for(let i=0;i<count;i++){
+      const view=viewer.getPageView(i);const page=view?.div;const vp=view?.viewport;if(!page||!vp)continue;
+      const raw=vp.rawDims;const rotation=((vp.rotation||0)%360+360)%360;const swap=rotation%180!==0;
+      const w=raw?(swap?raw.pageHeight:raw.pageWidth):null,h=raw?(swap?raw.pageWidth:raw.pageHeight):null;
+      const scaled=Number.isFinite(w)&&w>0&&Number.isFinite(h)&&h>0;
+      const b=this.core.box(cfg,scaled?w:vp.width,scaled?h:vp.height,i+1);
+      for(const key of ['t','r','b','l']){const val=scaled?`calc(${b[key]}px * var(--total-scale-factor, 1))`:`${b[key]}px`;const prop='--ps-'+key;if(page.style.getPropertyValue(prop)!==val)page.style.setProperty(prop,val);}
+      entry.pages.add(page);
+      const actual=this.core.box(cfg,vp.width,vp.height,i+1);maxVisibleWidth=Math.max(maxVisibleWidth,vp.width-actual.l-actual.r);
+    }
+    // A fully retained cover or wide figure may need horizontal scrolling.
+    // Hide the phantom scrollbar only when every visible page fits.
+    const managed=entry.scale!=null&&Math.abs(viewer.currentScale-entry.scale)<.001;
+    this.setStyle(doc,this.core.css(cfg,true,managed&&maxVisibleWidth<=container.clientWidth-1));
+    if(managed)entry.width=container.clientWidth-16;
+  }
+  apply(s,forceFit=false) {
+    const docs=this.pdfDocs(s.reader);
+    for(const old of s.docs)if(!docs.has(old))this.removeStyle(old);
     s.docs=docs;
-    for(const doc of docs) this.safe(()=>{
-      let el=doc.getElementById(this.styleID);
-      if(!css) {el?.remove();return;}
-      if(!el) {el=doc.createElement('style');el.id=this.styleID;(doc.head || doc.documentElement).appendChild(el);}
-      if(el.textContent!==css) el.textContent=css;
+    for(const doc of docs)this.safe(()=>{
+      const cfg=s.cfg,viewer=this.viewer(doc);
+      if(cfg.enabled&&cfg.compact&&viewer){this.compact(doc,viewer,cfg,forceFit);return;}
+      if(this.layouts.has(doc))this.removeStyle(doc);
+      this.setStyle(doc,this.core.css(cfg));
     });
-    s.lastCSS=css;
   }
   tick() {
     if(!this.running) return;
@@ -154,7 +205,7 @@ var PageShieldRuntime = class {
     const x=elem('button',header,'×');x.type='button';x.setAttribute('aria-label','关闭');x.addEventListener('click',()=>this.closePanel(s));
     const controls={}; let dirty=false;
     const checkbox=(key,text)=>{const l=style(elem('label',panel),'display:flex;gap:8px;align-items:center;margin:8px 0;');const c=elem('input',l);c.type='checkbox';elem('span',l,text);controls[key]=c;c.addEventListener('change',()=>this.update(s,{[key]:c.checked}));};
-    checkbox('enabled','启用隐藏（仅当前文献）');checkbox('skipFirst','保留首页完整显示');
+    checkbox('enabled','启用隐藏（仅当前文献）');checkbox('skipFirst','保留首页完整显示');checkbox('compact','收缩隐藏区域（连续单页）');checkbox('fitWidth','适应页宽时按裁剪后宽度计算');
     const labels={top:'顶部',bottom:'底部',left:'左侧',right:'右侧'};
     for(const k of ['top','bottom','left','right']) {
       const row=style(elem('div',panel),'display:grid;grid-template-columns:34px 1fr 62px;gap:8px;align-items:center;margin:9px 0;');
@@ -166,14 +217,20 @@ var PageShieldRuntime = class {
       slider.addEventListener('change',()=>{this.save(s);dirty=false;});
       number.addEventListener('change',()=>{if(number.value!=='' && Number.isFinite(Number(number.value)))this.update(s,{[k]:Number(number.value),enabled:true});sync();});
     }
-    style(elem('div',panel,'单位：页面尺寸百分比（%）。隐藏区域仍存在于原 PDF；搜索和导出保留原始内容。'),'font-size:12px;opacity:.85;margin:9px 0 12px;line-height:1.45;');
+    const gapRow=style(elem('div',panel),'display:grid;grid-template-columns:48px 1fr 62px;gap:8px;align-items:center;margin:9px 0;');
+    elem('span',gapRow,'页间距');const gapSlider=style(elem('input',gapRow),'width:100%;min-width:0;');gapSlider.type='range';gapSlider.min='0';gapSlider.max='64';gapSlider.step='1';gapSlider.setAttribute('aria-label','页间距（像素）');
+    const gapNumber=style(elem('input',gapRow),'width:100%;box-sizing:border-box;');gapNumber.type='number';gapNumber.min='0';gapNumber.max='64';gapNumber.step='1';gapNumber.setAttribute('aria-label','页间距（像素）');
+    gapSlider.addEventListener('input',()=>{dirty=true;this.update(s,{gap:Number(gapSlider.value)},false);gapNumber.value=String(s.cfg.gap);});gapSlider.addEventListener('change',()=>{this.save(s);dirty=false;});
+    gapNumber.addEventListener('change',()=>{if(gapNumber.value!=='')this.update(s,{gap:Number(gapNumber.value)});sync();});
+    style(elem('div',panel,'裁剪范围为百分比，页间距为像素。紧凑布局适用于连续单页滚动；双页或其他滚动模式仅隐藏内容。原 PDF 不变。'),'font-size:12px;opacity:.85;margin:9px 0 12px;line-height:1.45;');
     const actions=style(elem('div',panel),'display:flex;gap:6px;flex-wrap:wrap;');
     const button=(label,fn)=>{const b=elem('button',actions,label);b.type='button';style(b,'padding:5px 8px;');b.addEventListener('click',()=>this.safe(fn));return b;};
+    button('适应内容宽度',()=>{this.update(s,{enabled:true,compact:true,fitWidth:true});this.apply(s,true);sync();});
     button('恢复原样',()=>{this.update(s,{enabled:false,top:0,bottom:0,left:0,right:0});sync();});
     button('保存为预设',()=>{this.writePref(this.presetPref,s.cfg);status.textContent='已保存本机预设';});
     button('应用预设',()=>{const preset=this.core.parse(this.readPref(this.presetPref));if(!Object.keys(preset).length){status.textContent='尚未保存预设';return;}this.update(s,{...this.core.normalize(preset),enabled:true});sync();status.textContent='已应用预设';});
     const status=style(elem('div',panel,''),'min-height:16px;margin-top:8px;font-size:12px;');status.setAttribute('role','status');
-    const sync=()=>{controls.enabled.checked=s.cfg.enabled;controls.skipFirst.checked=s.cfg.skipFirst;for(const k of Object.keys(labels)){controls[k].slider.value=String(s.cfg[k]);controls[k].number.value=String(s.cfg[k]);}};
+    const sync=()=>{controls.enabled.checked=s.cfg.enabled;controls.skipFirst.checked=s.cfg.skipFirst;controls.compact.checked=s.cfg.compact;controls.fitWidth.checked=s.cfg.fitWidth;gapSlider.value=gapNumber.value=String(s.cfg.gap);for(const k of Object.keys(labels)){controls[k].slider.value=String(s.cfg[k]);controls[k].number.value=String(s.cfg[k]);}};
     sync();doc.body.appendChild(panel);
     const position=()=>{const win=doc.defaultView,r=s.button?.getBoundingClientRect();panel.style.top=Math.max(4,Math.min((r?.bottom||38)+7,win.innerHeight-50))+'px';panel.style.left=Math.max(8,Math.min((r?.right||win.innerWidth)-panel.offsetWidth,win.innerWidth-panel.offsetWidth-8))+'px';};position();
     const outside=e=>{if(!panel.contains(e.target) && !s.button?.contains(e.target))this.closePanel(s);};
