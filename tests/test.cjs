@@ -1,0 +1,24 @@
+const assert=require('node:assert/strict');
+const core=require('../core.js');
+const Runtime=require('../runtime.js');
+assert.equal(core.css({}), '');
+assert.equal(core.css({enabled:true,top:0,bottom:0,left:0,right:0}),'');
+assert.match(core.css({enabled:true,top:11.5,bottom:9}), /:not\(\[data-page-number="1"\]\).*inset\(11.5% 0% 9% 0%\)/);
+assert.doesNotMatch(core.css({enabled:true,skipFirst:false}), /:not/);
+assert.deepEqual(core.normalize({top:100,bottom:-5,left:NaN,right:1.26}),{enabled:false,skipFirst:true,top:35,right:1.3,bottom:0,left:0});
+assert.deepEqual(core.parse('invalid'),{});
+assert.deepEqual(core.parse('[]'),{});
+function doc(){const nodes=new Map();return {getElementById:id=>nodes.get(id),head:{appendChild(el){nodes.set(el.id,el);}},createElement(){return {id:'',textContent:'',remove(){nodes.delete(this.id);}};}};}
+let prefs=new Map(), readers=[], events=new Map();
+let plugin=new Runtime({Zotero:{Reader:{get _readers(){return readers;},registerEventListener(n,h){events.set(n,h);}},Items:{get(id){return {libraryID:1,key:'KEY'+id};}},debug(){}},Services:{prefs:{getStringPref(k,d){return prefs.get(k)||d;},setStringPref(k,v){prefs.set(k,v);}}},timers:{setInterval(){return 1;},clearInterval(){}},Components:{utils:{waiveXrays:x=>x}},core,id:'test'});
+let r1={type:'pdf',itemID:1},r2={type:'pdf',itemID:2},d1=doc(),d2=doc(),split=doc();
+let mapping=new Map([[r1,new Set([d1])],[r2,new Set([d2])]]);plugin.pdfDocs=r=>new Set(mapping.get(r));plugin.ensureButton=()=>{};
+readers=[r1,r2];plugin.start();assert.equal(events.size,2);
+let s1=plugin.state(r1),s2=plugin.state(r2);plugin.update(s1,{enabled:true,top:11.5});
+assert.match(d1.getElementById(plugin.styleID).textContent,/11.5%/);assert.equal(d2.getElementById(plugin.styleID),undefined);
+mapping.get(r1).add(split);plugin.tick();assert.ok(split.getElementById(plugin.styleID));
+plugin.update(s1,{enabled:false});assert.equal(d1.getElementById(plugin.styleID),undefined);assert.equal(split.getElementById(plugin.styleID),undefined);
+plugin.update(s1,{enabled:true});readers=[r2];plugin.tick();assert.equal(d1.getElementById(plugin.styleID),undefined);
+readers=[r1,r2];plugin.tick();assert.equal(plugin.state(r1).cfg.top,11.5);assert.ok(d1.getElementById(plugin.styleID));
+plugin.stop();assert.equal(d1.getElementById(plugin.styleID),undefined);assert.equal(split.getElementById(plugin.styleID),undefined);assert.equal(plugin.states.size,0);
+console.log('PASS: settings validation, CSS, first-page exception, per-document persistence, split view, disable, reopen, shutdown (mock runtime).');

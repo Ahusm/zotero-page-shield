@@ -1,0 +1,9 @@
+{
+  "manifest_version": 2,
+  "name": "Page Shield · 页眉页脚隐藏",
+  "version": "0.1.0",
+  "description": "Hide user-selected PDF page margins without modifying the attachment or annotations.",
+  "author": "Page Shield",
+  "icons": {"48": "icon.svg", "96": "icon.svg"},
+  "applications": {"zotero": {"id": "page-shield@bos.local", "strict_min_version": "7.0", "strict_max_version": "10.*"}}
+}
