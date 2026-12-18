@@ -1,0 +1,39 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Verify tag and build XPI
+        run: |
+          version=$(python -c "import json; print(json.load(open('manifest.json'))['version'])")
+          test "v$version" = "$GITHUB_REF_NAME"
+          python build.py
+          test -s "../page-shield-$version.xpi"
+
+      - name: Publish Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            "../page-shield-${GITHUB_REF_NAME#v}.xpi" \
+            --verify-tag \
+            --title "Page Shield $GITHUB_REF_NAME" \
+            --generate-notes
+

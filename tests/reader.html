@@ -1,0 +1,49 @@
+<!doctype html><meta charset="utf-8"><title>Page Shield browser regression</title>
+<style>body{margin:0}#shell{width:850px;height:640px;border:0}</style><button id="other">Application chrome</button><iframe id="shell"></iframe><pre id="result">PENDING</pre>
+<script src="../core.js"></script><script src="../panel.js"></script><script src="../runtime.js"></script>
+<script>
+(async()=>{
+const passed=[],assert=(v,m)=>{if(!v)throw Error(m);passed.push(m)};
+const frameLoad=(frame,html)=>new Promise(res=>{frame.addEventListener('load',res,{once:true});frame.srcdoc=html});
+const shell=document.querySelector('#shell');await frameLoad(shell,'<style>body{margin:0}.toolbar{display:flex;height:40px;justify-content:flex-end}iframe{width:100%;height:560px;border:0}button{background:transparent;border:none}</style><div class="toolbar"><div class="end"><div class="custom-sections"></div></div></div><iframe id="pdf"></iframe>');
+const sd=shell.contentDocument, pf=sd.querySelector('#pdf');
+await frameLoad(pf,'<style>*{box-sizing:border-box}body{margin:0}#viewerContainer{height:550px;position:relative;overflow:auto;overflow-anchor:auto;}#viewer{width:100%;display:flow-root} .page{position:relative;width:620px;height:800px; margin:0 auto 12px; background:#eee;}</style><div id="viewerContainer"><div id="viewer"></div></div>');
+const d=pf.contentDocument,c=d.querySelector('#viewerContainer'),v=d.querySelector('#viewer'),pg=[];
+for(let i=1;i<=40;i++){const div=d.createElement('div');div.className='page';div.dataset.pageNumber=i;v.append(div);pg.push({id:i,div,viewport:{width:620,height:800,rotation:0}})}
+const viewer={currentPageNumber:1,currentScale:1,currentScaleValue:'1',pagesCount:pg.length,scrollMode:0,spreadMode:0,getPageView:i=>pg[i],update(){
+ const cr=c.getBoundingClientRect();const visible=pg.map(p=>{const r=p.div.getBoundingClientRect();return {n:p.id,pc:Math.floor(Math.max(0,Math.min(cr.top+c.clientHeight,r.bottom)-Math.max(cr.top,r.top))/r.height*100)};}).sort((a,b)=>b.pc-a.pc||a.n-b.n);
+ if(!visible.some(p=>p.n===this.currentPageNumber&&p.pc===100))this.currentPageNumber=visible[0].n;
+},_setCurrentPageNumber(n){this.currentPageNumber=n;}};
+pf.contentWindow.PDFViewerApplication={pdfViewer:viewer};
+const reader={type:'pdf',itemID:1,_iframeWindow:shell.contentWindow};
+const handlers={},pref={};
+const rt=new PageShieldRuntime({Zotero:{Reader:{_readers:[reader],registerEventListener:(k,f)=>handlers[k]=f},Items:{get:()=>({libraryID:1,key:'test'})},getMainWindow:()=>window,debug(m){throw Error(m)}},Services:{prefs:{getStringPref:(k,fb)=>pref[k]||fb,setStringPref:(k,v)=>pref[k]=v}},timers:{setInterval:()=>1,clearInterval(){}},core:PageShieldCore,panelFactory:PageShieldPanel,id:'test'});
+rt.start();const s=rt.state(reader),toggle=key=>{const labels=Array.from(s.panel.querySelectorAll('label.ps-opt'));labels.find(l=>l.textContent.includes(key)).querySelector('input').click()};
+assert(Object.keys(handlers).join(',')==='renderToolbar','only toolbar registered');
+const turn=()=>new Promise(res=>setTimeout(res,32));
+function go(n,f=.5){const r=pg[n-1].div.getBoundingClientRect(),cr=c.getBoundingClientRect();c.scrollTop+=r.top+f*r.height-cr.top-c.clientHeight/2;viewer.update();}
+function y(n){const pr=pg[n-1].div.getBoundingClientRect();return (c.getBoundingClientRect().top+c.clientHeight/2-pr.top)/pr.height}
+go(28,.45);assert(viewer.currentPageNumber===28,'fixture scrolls to real page 28');
+s.button.click();assert(s.panel&&s.panel.isConnected,'toolbar opens');
+const topInput=s.panel.querySelector('input[type=number][aria-label^="顶部"]');
+const bottomInput=s.panel.querySelector('input[type=number][aria-label^="底部"]');
+toggle('收缩');for(const [input,value] of [[topInput,18],[bottomInput,14]]){input.value=value;input.dispatchEvent(new Event('change'));}
+const oldY=y(28),oldTop=c.scrollTop;
+for(let i=0;i<6;i++){toggle('收缩');await turn();viewer.update();assert(viewer.currentPageNumber===28&&Math.abs(y(28)-oldY)<.005,'toggle holds page and content '+i);if(i===0)assert(Math.abs(c.scrollTop-oldTop)>1000,'scroll offset actually compensated');}
+toggle('收缩');topInput.value=25;topInput.dispatchEvent(new Event('change'));await turn();viewer.update();
+assert(viewer.currentPageNumber===28&&Math.abs(y(28)-oldY)<.005,'changing crop in compact view holds same content');
+go(35);rt.tick();assert(viewer.currentPageNumber===35,'ordinary scroll remains free');
+go(1);toggle('收缩');viewer.update();assert(viewer.currentPageNumber===1,'skip-first cover retained');
+go(40);toggle('收缩');viewer.update();assert(viewer.currentPageNumber===40,'last page retained');
+const buttons=s.panel.querySelectorAll('footer button');const rects=Array.from(buttons,b=>b.getBoundingClientRect());const css=sd.defaultView.getComputedStyle(buttons[0]);
+assert(buttons.length===4&&css.borderTopStyle==='solid'&&rects[0].width>60&&rects[0].top===rects[1].top&&rects[2].top===rects[3].top&&rects[2].top>rects[0].bottom,'four aligned visibly bordered footer buttons');
+assert(!Array.from(s.panel.querySelectorAll('button')).some(b=>b.textContent==='×'),'no redundant close button');
+const down=(node)=>node.dispatchEvent(new node.ownerDocument.defaultView.PointerEvent('pointerdown',{bubbles:true,composed:true}));
+down(topInput);assert(!!s.panel,'inside does not dismiss');
+down(pg[0].div);assert(!s.panel&&s.button.getAttribute('aria-expanded')==='false','PDF child iframe dismisses');
+s.button.click();down(document.querySelector('#other'));assert(!s.panel,'outer application dismisses');
+s.button.click();pg[0].div.dispatchEvent(new d.defaultView.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));assert(!s.panel,'Escape in nested PDF dismisses');
+s.button.click();s.button.click();assert(!s.panel,'toolbar toggles closed');
+rt.stop();document.querySelector('#result').textContent='PASS '+passed.length+'\n'+passed.join('\n');
+})().catch(e=>document.querySelector('#result').textContent='FAIL '+e.stack);
+</script>

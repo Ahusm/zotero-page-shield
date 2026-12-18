@@ -1,13 +1,12 @@
 /* Page Shield — Zotero desktop reader integration, no PDF file writes. */
 var PageShieldRuntime = class {
-  constructor({Zotero, Services, timers, Components, ChromeUtils, core, id}) {
-    Object.assign(this,{Zotero, Services, timers, Components, ChromeUtils, core, id});
+  constructor({Zotero, Services, timers, Components, ChromeUtils, core, panelFactory, id}) {
+    Object.assign(this,{Zotero, Services, timers, Components, ChromeUtils, core, panelFactory, id});
     this.pref='extensions.zotero.pageshield.documents';
     this.presetPref='extensions.zotero.pageshield.preset';
     this.styleID='bos-pageshield-style';
-    this.states=new Map(); this.layouts=new Map(); this.running=false;
+    this.states=new Map(); this.layouts=new Map(); this.applied=new WeakMap(); this.running=false;
     this.onToolbar=e=>this.safe(()=>this.toolbar(e));
-    this.onMenu=e=>this.safe(()=>this.menu(e));
   }
   safe(fn) { try { return fn(); } catch(e) { this.log(e); } }
   log(e) { try { this.Zotero.debug('[Page Shield] '+String(e)); } catch(_){} }
@@ -16,7 +15,6 @@ var PageShieldRuntime = class {
   start() {
     this.running=true;
     this.Zotero.Reader.registerEventListener('renderToolbar',this.onToolbar,this.id);
-    this.Zotero.Reader.registerEventListener('createViewContextMenu',this.onMenu,this.id);
     this.tick();
     this.timer=this.timers.setInterval(()=>this.safe(()=>this.tick()),800);
   }
@@ -55,8 +53,8 @@ var PageShieldRuntime = class {
       if(other.panel) this.closePanel(other, false);
     }
   }
-  update(s,delta,persist=true) {
-    s.cfg=this.core.normalize({...s.cfg,...delta}); this.apply(s); this.refresh(s);
+  update(s,delta,persist=true,forceFit=false) {
+    s.cfg=this.core.normalize({...s.cfg,...delta}); this.apply(s,forceFit); this.refresh(s);
     if(persist) this.save(s);
   }
   shell(reader) { try {return reader._iframeWindow?.document;} catch(_) {return null;} }
@@ -132,15 +130,66 @@ var PageShieldRuntime = class {
     this.setStyle(doc,this.core.css(cfg,true,managed&&maxVisibleWidth<=container.clientWidth-1));
     if(managed)entry.width=container.clientWidth-16;
   }
+  // Record the reader's REAL current page and a point of that page in viewport
+  // coordinates before changing any page margins or PDF.js zoom.
+  capture(doc, viewer) {
+    const c=doc.getElementById('viewerContainer'), n=viewer?.currentPageNumber;
+    if(!c || viewer?.scrollMode!==0 || viewer.spreadMode!==0 || !(n>0)) return null;
+    const p=viewer.getPageView(n-1)?.div, cr=c.getBoundingClientRect(), pr=p?.getBoundingClientRect();
+    if(!pr || !(pr.height>0 && pr.width>0 && c.clientHeight>0 && c.clientWidth>0))return null;
+    const top=cr.top+c.clientTop, left=cr.left+c.clientLeft, clamp=(x,a,b)=>Math.min(b,Math.max(a,x));
+    const y=clamp(top+c.clientHeight/2,pr.top,pr.bottom), x=clamp(left+c.clientWidth/2,pr.left,pr.right);
+    return {n, ry:(y-pr.top)/pr.height, rx:(x-pr.left)/pr.width, y:y-top, x:x-left};
+  }
+  restore(doc, viewer, a, cfg) {
+    if(!a)return;
+    const c=doc.getElementById('viewerContainer'), p=viewer.getPageView(a.n-1)?.div;
+    if(!c || !p)return;
+    const cr=c.getBoundingClientRect(), pr=p.getBoundingClientRect();
+    if(!(pr.height>0 && pr.width>0))return;
+    const compact=cfg.enabled&&cfg.compact&&viewer.scrollMode===0&&viewer.spreadMode===0;
+    const b=compact?this.core.box(cfg,pr.width,pr.height,a.n):{t:0,r:0,b:0,l:0};
+    const clamp=(x,min,max)=>Math.max(min,Math.min(max,x));
+    const y=clamp(a.ry*pr.height,b.t,pr.height-b.b), x=clamp(a.rx*pr.width,b.l,pr.width-b.r);
+    const deltaY=pr.top+y-(cr.top+c.clientTop+a.y), deltaX=pr.left+x-(cr.left+c.clientLeft+a.x);
+    if(Math.abs(deltaY)>.5)c.scrollTop+=deltaY;
+    if(Math.abs(deltaX)>.5)c.scrollLeft+=deltaX;
+    viewer.update?.();
+    // At a page boundary the old point can become cropped, or a neighbouring
+    // page can become more visible. Center surviving text on the desired page
+    // rather than rewriting the toolbar label or locking ordinary scrolling.
+    if(viewer.currentPageNumber!==a.n){
+      const r=p.getBoundingClientRect();
+      c.scrollTop+=r.top+(b.t+r.height-b.b)/2-(cr.top+c.clientTop+c.clientHeight/2);
+      viewer.update?.();
+      if(viewer.currentPageNumber!==a.n && typeof viewer._setCurrentPageNumber==='function' &&
+         r.height<=c.clientHeight){
+        // PDF.js retains a fully visible current page in vertical single mode.
+        const now=p.getBoundingClientRect(), vtop=cr.top+c.clientTop;
+        if(now.top>=vtop-1 && now.bottom<=vtop+c.clientHeight+1){
+          viewer._setCurrentPageNumber(a.n,false);viewer.update?.();
+        }
+      }
+    }
+  }
   apply(s,forceFit=false) {
     const docs=this.pdfDocs(s.reader);
     for(const old of s.docs)if(!docs.has(old))this.removeStyle(old);
     s.docs=docs;
     for(const doc of docs)this.safe(()=>{
-      const cfg=s.cfg,viewer=this.viewer(doc);
-      if(cfg.enabled&&cfg.compact&&viewer){this.compact(doc,viewer,cfg,forceFit);return;}
-      if(this.layouts.has(doc))this.removeStyle(doc);
-      this.setStyle(doc,this.core.css(cfg));
+      const cfg=s.cfg,viewer=this.viewer(doc), c=doc.getElementById('viewerContainer');
+      const compact=!!(cfg.enabled&&cfg.compact&&viewer&&viewer.scrollMode===0&&viewer.spreadMode===0);
+      const entry=this.layouts.get(doc);
+      // Only preserve on a configuration/layout transition, never in the
+      // ordinary scrolling/polling path. Split views each keep their own point.
+      const key=JSON.stringify(cfg), old=this.applied.get(doc);
+      const transition=compact || !!entry;
+      const a=transition && (!old || old.key!==key || old.compact!==compact || forceFit ||
+        (entry?.scale!=null && c && Math.abs(c.clientWidth-16-entry.width)>1)) ? this.capture(doc,viewer) : null;
+      if(compact){this.compact(doc,viewer,cfg,forceFit);}
+      else{if(entry)this.removeStyle(doc);this.setStyle(doc,this.core.css(cfg));}
+      this.applied.set(doc,{key,compact});
+      if(a)this.restore(doc,viewer,a,cfg);
     });
   }
   tick() {
@@ -148,7 +197,7 @@ var PageShieldRuntime = class {
     const readers=new Set(this.readers());
     for(const [reader,s] of this.states) if(!readers.has(reader)) {this.dispose(s);this.states.delete(reader);}
     for(const reader of readers) if(reader?.type==='pdf') this.safe(()=>{
-      const s=this.state(reader); this.ensureButton(s); this.apply(s);
+      const s=this.state(reader); this.ensureButton(s); this.apply(s); s.bindPanelFrames?.();
     });
   }
   dispose(s) {
@@ -180,63 +229,15 @@ var PageShieldRuntime = class {
     svg.setAttribute('viewBox','0 0 20 20');svg.setAttribute('width','20');svg.setAttribute('height','20');svg.setAttribute('fill','none');
     const p=doc.createElementNS(ns,'path');p.setAttribute('d','M4 2h12v16H4z M5 5h10 M5 15h10 M7 8h6 M7 11h6');p.setAttribute('stroke','currentColor');p.setAttribute('stroke-width','1.5');svg.appendChild(p);b.appendChild(svg);
     b.addEventListener('click',e=>{e.stopPropagation();this.safe(()=>this.openPanel(s));});
-    s.button=b;this.refresh(s);return b;
+    s.button=b;b.setAttribute('aria-expanded','false');this.refresh(s);return b;
   }
   refresh(s) {
     this.safe(()=>{if(!s.button)return;s.button.classList.toggle('active',s.cfg.enabled);s.button.setAttribute('aria-pressed',String(s.cfg.enabled));s.button.title='Page Shield · 页眉页脚隐藏'+(s.cfg.enabled?'（已启用）':'（已关闭）');s.button.setAttribute('aria-label',s.button.title);});
   }
-  menu({reader,append}) {
-    if(!this.running || reader?.type!=='pdf')return;
-    const s=this.state(reader);
-    append({label:'Page Shield · 隐藏页眉页脚',checked:s.cfg.enabled,onCommand:()=>this.safe(()=>this.update(s,{enabled:!s.cfg.enabled}))});
-    append({label:'Page Shield · 调整隐藏范围…',onCommand:()=>this.safe(()=>{this.ensureButton(s);this.openPanel(s,true);})});
-  }
   closePanel(s, persist=true) { const close=s.close;s.close=null;s.panel=null;if(close)this.safe(()=>close(persist)); }
-  openPanel(s,force=false) {
-    if(s.panel?.isConnected && !force){this.closePanel(s);return;}
-    this.closePanel(s);
-    const doc=this.shell(s.reader)||s.button?.ownerDocument;if(!doc?.body)return;
-    const panel=doc.createElement('div');s.panel=panel;panel.id='bos-pageshield-panel';panel.setAttribute('role','dialog');panel.setAttribute('aria-label','页眉页脚隐藏');
-    const style=(el,css)=>{el.style.cssText=css;return el;};
-    const elem=(tag,parent,txt)=>{const el=doc.createElement(tag);if(txt!==undefined)el.textContent=txt;parent.appendChild(el);return el;};
-    style(panel,'position:fixed;z-index:2147483000;width:min(310px,calc(100vw - 24px));max-height:calc(100vh - 58px);overflow:auto;box-sizing:border-box;padding:14px;border:1px solid GrayText;border-radius:9px;background:Canvas;color:CanvasText;box-shadow:0 5px 20px #0004;font:13px system-ui,sans-serif;');
-    const header=style(elem('div',panel),'display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;');
-    style(elem('strong',header,'页眉页脚隐藏'),'font-size:15px;');
-    const x=elem('button',header,'×');x.type='button';x.setAttribute('aria-label','关闭');x.addEventListener('click',()=>this.closePanel(s));
-    const controls={}; let dirty=false;
-    const checkbox=(key,text)=>{const l=style(elem('label',panel),'display:flex;gap:8px;align-items:center;margin:8px 0;');const c=elem('input',l);c.type='checkbox';elem('span',l,text);controls[key]=c;c.addEventListener('change',()=>this.update(s,{[key]:c.checked}));};
-    checkbox('enabled','启用隐藏（仅当前文献）');checkbox('skipFirst','保留首页完整显示');checkbox('compact','收缩隐藏区域（连续单页）');checkbox('fitWidth','适应页宽时按裁剪后宽度计算');
-    const labels={top:'顶部',bottom:'底部',left:'左侧',right:'右侧'};
-    for(const k of ['top','bottom','left','right']) {
-      const row=style(elem('div',panel),'display:grid;grid-template-columns:34px 1fr 62px;gap:8px;align-items:center;margin:9px 0;');
-      elem('span',row,labels[k]);
-      const slider=style(elem('input',row),'width:100%;min-width:0;');slider.type='range';slider.min='0';slider.max='35';slider.step='0.1';slider.setAttribute('aria-label',labels[k]+'隐藏百分比');
-      const number=style(elem('input',row),'width:100%;box-sizing:border-box;');number.type='number';number.min='0';number.max='35';number.step='0.1';number.setAttribute('aria-label',labels[k]+'隐藏百分比');
-      controls[k]={slider,number};
-      slider.addEventListener('input',()=>{dirty=true;this.update(s,{[k]:Number(slider.value),enabled:true},false);number.value=String(s.cfg[k]);controls.enabled.checked=true;});
-      slider.addEventListener('change',()=>{this.save(s);dirty=false;});
-      number.addEventListener('change',()=>{if(number.value!=='' && Number.isFinite(Number(number.value)))this.update(s,{[k]:Number(number.value),enabled:true});sync();});
-    }
-    const gapRow=style(elem('div',panel),'display:grid;grid-template-columns:48px 1fr 62px;gap:8px;align-items:center;margin:9px 0;');
-    elem('span',gapRow,'页间距');const gapSlider=style(elem('input',gapRow),'width:100%;min-width:0;');gapSlider.type='range';gapSlider.min='0';gapSlider.max='64';gapSlider.step='1';gapSlider.setAttribute('aria-label','页间距（像素）');
-    const gapNumber=style(elem('input',gapRow),'width:100%;box-sizing:border-box;');gapNumber.type='number';gapNumber.min='0';gapNumber.max='64';gapNumber.step='1';gapNumber.setAttribute('aria-label','页间距（像素）');
-    gapSlider.addEventListener('input',()=>{dirty=true;this.update(s,{gap:Number(gapSlider.value)},false);gapNumber.value=String(s.cfg.gap);});gapSlider.addEventListener('change',()=>{this.save(s);dirty=false;});
-    gapNumber.addEventListener('change',()=>{if(gapNumber.value!=='')this.update(s,{gap:Number(gapNumber.value)});sync();});
-    style(elem('div',panel,'裁剪范围为百分比，页间距为像素。紧凑布局适用于连续单页滚动；双页或其他滚动模式仅隐藏内容。原 PDF 不变。'),'font-size:12px;opacity:.85;margin:9px 0 12px;line-height:1.45;');
-    const actions=style(elem('div',panel),'display:flex;gap:6px;flex-wrap:wrap;');
-    const button=(label,fn)=>{const b=elem('button',actions,label);b.type='button';style(b,'padding:5px 8px;');b.addEventListener('click',()=>this.safe(fn));return b;};
-    button('适应内容宽度',()=>{this.update(s,{enabled:true,compact:true,fitWidth:true});this.apply(s,true);sync();});
-    button('恢复原样',()=>{this.update(s,{enabled:false,top:0,bottom:0,left:0,right:0});sync();});
-    button('保存为预设',()=>{this.writePref(this.presetPref,s.cfg);status.textContent='已保存本机预设';});
-    button('应用预设',()=>{const preset=this.core.parse(this.readPref(this.presetPref));if(!Object.keys(preset).length){status.textContent='尚未保存预设';return;}this.update(s,{...this.core.normalize(preset),enabled:true});sync();status.textContent='已应用预设';});
-    const status=style(elem('div',panel,''),'min-height:16px;margin-top:8px;font-size:12px;');status.setAttribute('role','status');
-    const sync=()=>{controls.enabled.checked=s.cfg.enabled;controls.skipFirst.checked=s.cfg.skipFirst;controls.compact.checked=s.cfg.compact;controls.fitWidth.checked=s.cfg.fitWidth;gapSlider.value=gapNumber.value=String(s.cfg.gap);for(const k of Object.keys(labels)){controls[k].slider.value=String(s.cfg[k]);controls[k].number.value=String(s.cfg[k]);}};
-    sync();doc.body.appendChild(panel);
-    const position=()=>{const win=doc.defaultView,r=s.button?.getBoundingClientRect();panel.style.top=Math.max(4,Math.min((r?.bottom||38)+7,win.innerHeight-50))+'px';panel.style.left=Math.max(8,Math.min((r?.right||win.innerWidth)-panel.offsetWidth,win.innerWidth-panel.offsetWidth-8))+'px';};position();
-    const outside=e=>{if(!panel.contains(e.target) && !s.button?.contains(e.target))this.closePanel(s);};
-    const key=e=>{if(e.key==='Escape'){e.stopPropagation();this.closePanel(s);s.button?.focus();}};
-    doc.addEventListener('pointerdown',outside,true);doc.addEventListener('keydown',key,true);doc.defaultView.addEventListener('resize',position);
-    s.close=(persist)=>{if(persist && dirty)this.save(s);doc.removeEventListener('pointerdown',outside,true);doc.removeEventListener('keydown',key,true);doc.defaultView.removeEventListener('resize',position);panel.remove();};
+  openPanel(s) {
+    if(s.panel?.isConnected){this.closePanel(s);return;}
+    this.closePanel(s);this.panelFactory(this,s);
   }
 };
 if(typeof module!=='undefined')module.exports=PageShieldRuntime;
