@@ -19,3 +19,7 @@ Zotero 10 桌面 PDF 阅读器扩展。在阅读器右上角点击页眉页脚�
 - Python 3 运行 `python build.py`，生成同级目录的 XPI。运行时无需 Python。
 - `python tests/browser_test.py` 使用单独的浏览器临时配置、环回测试服务器和自建 40 页 DOM 文档，检查几何、按钮与跨框架事件；默认使用 Windows Edge，可用 BROWSER 指定 Chromium 系浏览器。此测试模拟 Zotero 与 PDF.js 的宿主 API，不是用户实际资料库或真实 PDF 的测试。
 - 源码来自现有 0.2.0 XPI 内的未压缩脚本，保留了原有设置及样式生成功能。
+
+## 许可证
+
+本项目采用 GNU General Public License v3.0（GPL-3.0-only），详见 [LICENSE](LICENSE)。
