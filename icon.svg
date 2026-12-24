@@ -1,9 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Page Shield: keep the reading area">
-<defs><linearGradient id="ink" x2="1" y2="1"><stop stop-color="#42c8bd"/><stop offset="1" stop-color="#147b9e"/></linearGradient><linearGradient id="fold" x2="1" y2="1"><stop stop-color="#f9b66d"/><stop offset="1" stop-color="#e58282"/></linearGradient></defs>
-<path d="M12 5h35a7 7 0 0 1 7 7v7H19L7 27V10a5 5 0 0 1 5-5Z" fill="url(#fold)"/>
-<path d="M7 27l12-8h10L7 27Z" fill="#b66078"/>
-<path d="M9 23h46v18H9q-4 0-4-4V27q0-4 4-4Z" fill="url(#ink)"/>
-<path d="M15 29h33m-33 6h23" stroke="#ffffff" stroke-width="3.1" stroke-linecap="round"/>
-<path d="M52 59H17a7 7 0 0 1-7-7v-7h35l12-8v17a5 5 0 0 1-5 5Z" fill="url(#fold)"/>
-<path d="M57 37l-12 8H35l22-8Z" fill="#b66078"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Page Shield: preserve the reading area">
+  <!-- The outlined areas are hidden margins, the filled area is visible content. -->
+  <path d="M10 16V12a5 5 0 0 1 5-5h34a5 5 0 0 1 5 5v4M10 48v4a5 5 0 0 0 5 5h34a5 5 0 0 0 5-5v-4" fill="none" stroke="#e5a24d" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="5" y="21" width="54" height="22" rx="5" fill="#179a91"/>
+  <path d="M15 28h34M15 35h24" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round"/>
 </svg>
