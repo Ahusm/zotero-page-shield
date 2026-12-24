@@ -1,12 +1,12 @@
 {
   "manifest_version": 2,
   "name": "Page Shield · 页眉页脚隐藏",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "自定义隐藏 PDF 页眉、页脚及左右边缘，收缩裁剪后空白区域，调节页间距并适应正文宽度；保留原始 PDF 和批注。",
   "author": "Page Shield",
   "icons": {
-    "48": "icon.svg",
-    "96": "icon.svg"
+    "48": "margin-mark.svg",
+    "96": "margin-mark.svg"
   },
   "applications": {
     "zotero": {
