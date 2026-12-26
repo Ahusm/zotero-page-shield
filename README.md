@@ -1,5 +1,7 @@
 # Page Shield · 页眉页脚隐藏
 
+简体中文 | [English](README.en.md)
+
 读 PDF 时，重复的页眉页脚和大片留白往往占据了不少屏幕空间，尤其是连续阅读的时候。Page Shield 可以在 Zotero 10 的 PDF 阅读器中隐藏这些区域，缩短页与页之间的距离。原始 PDF 和批注不会受到影响。
 
 [下载插件](https://github.com/Ahusm/zotero-page-shield/releases/latest)
