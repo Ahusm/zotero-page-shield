@@ -44,6 +44,14 @@ down(pg[0].div);assert(!s.panel&&s.button.getAttribute('aria-expanded')==='false
 s.button.click();down(document.querySelector('#other'));assert(!s.panel,'outer application dismisses');
 s.button.click();pg[0].div.dispatchEvent(new d.defaultView.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));assert(!s.panel,'Escape in nested PDF dismisses');
 s.button.click();s.button.click();assert(!s.panel,'toolbar toggles closed');
+// Global disable must keep the actual page, not just the toolbar label.
+rt.update(s,{enabled:true,compact:true,skipFirst:false,top:25,bottom:15,fitWidth:false});
+go(30,.48);const disableY=y(30),disableTop=c.scrollTop;
+rt.stop();await turn();viewer.update();
+assert(viewer.currentPageNumber===30&&Math.abs(y(30)-disableY)<.005,'global disable retains page and content');
+assert(Math.abs(c.scrollTop-disableTop)>1000,'global disable compensates physical scroll offset');
+assert(!d.getElementById(rt.styleID)&&!pg[29].div.style.getPropertyValue('--ps-t')&&!sd.querySelector('[data-ps-button]'),'global disable removes all injected elements and layout variables');
+rt.start();await turn();viewer.update();assert(viewer.currentPageNumber===30&&Math.abs(y(30)-disableY)<.005,'global re-enable retains page and content');
 rt.stop();document.querySelector('#result').textContent='PASS '+passed.length+'\n'+passed.join('\n');
 })().catch(e=>document.querySelector('#result').textContent='FAIL '+e.stack);
 </script>

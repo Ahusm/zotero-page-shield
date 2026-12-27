@@ -22,7 +22,10 @@ var PageShieldRuntime = class {
     this.running=false;
     if (this.timer!=null) this.timers.clearInterval(this.timer);
     // Zotero automatically removes registered reader handlers on plugin shutdown.
-    for(const state of this.states.values()) this.dispose(state);
+    // Flush open panels before removing any reader layout: saving one panel
+    // can refresh other readers of the same PDF.
+    for(const state of this.states.values()) this.closePanel(state);
+    for(const state of this.states.values()) this.dispose(state, true);
     this.states.clear();
   }
   waive(obj) { try {if (!obj) return obj; if (typeof this.ChromeUtils?.waiveXrays === "function") return this.ChromeUtils.waiveXrays(obj); if (typeof this.Components?.utils?.waiveXrays === "function") return this.Components.utils.waiveXrays(obj); return obj.wrappedJSObject || obj;} catch(_) {return obj;} }
@@ -200,9 +203,17 @@ var PageShieldRuntime = class {
       const s=this.state(reader); this.ensureButton(s); this.apply(s); s.bindPanelFrames?.();
     });
   }
-  dispose(s) {
+  dispose(s, preservePosition=false) {
     this.closePanel(s);
-    for(const d of s.docs) this.removeStyle(d);
+    for(const d of s.docs) {
+      // Disabling the add-on is also a layout transition. Restoring native
+      // page sizes changes scroll offsets just like toggling compact mode.
+      const viewer=preservePosition&&this.layouts.has(d)?this.viewer(d):null;
+      const anchor=viewer?this.safe(()=>this.capture(d,viewer)):null;
+      this.removeStyle(d);
+      this.applied.delete(d);
+      if(anchor)this.safe(()=>this.restore(d,viewer,anchor,{...s.cfg,enabled:false}));
+    }
     s.docs.clear();
     this.safe(()=>{if(s.button) (s.button.closest('[data-ps-section]') || s.button).remove();});
     s.button=null;
